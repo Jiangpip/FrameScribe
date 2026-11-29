@@ -68,6 +68,7 @@ function renderRunning(b) {
       <span class="t"><span class="tt" data-i="${i}">${esc(x.title || '（读取标题…）')}</span><br><span class="s">${x.site === 'vimeo' ? 'Vimeo' : 'YouTube'}</span></span>
       <a href="#" data-open="${i}" title="在新标签页打开，右下角有大纲面板">打开 ↗</a></div>`).join('')}</div>
     <label class="blk">课程名（总目录用这个名字）</label><input type="text" id="group" value="${esc(group)}">
+    <label class="blk" title="大纲之外，再让 AI 按全文和截图给每个视频写一篇详细的知识笔记（…-笔记.md）。更慢，也更费额度"><input type="checkbox" id="note"> 每个视频再写一篇完整笔记</label>
     <div class="row"><span class="dim" id="hint">要先开着 FrameScribe 软件</span><span class="sp"></span><button class="pri" id="go"${running ? ' disabled title="已经有一个批量在跑"' : ''}>批量出大纲</button></div>`;
   bindRun();
   // 页面里没写标题的：问 oEmbed
@@ -76,16 +77,16 @@ function renderRunning(b) {
     const el = document.querySelector(`.tt[data-i="${i}"]`); if (el) el.textContent = x.title;
   });
   document.querySelectorAll('[data-open]').forEach(a => a.onclick = e => { e.preventDefault(); chrome.tabs.create({ url: urlOf(items[+a.dataset.open]) }); });
-  const pick = () => [...document.querySelectorAll('input[type=checkbox]')].filter(c => c.checked).map(c => items[+c.dataset.i]);
+  const pick = () => [...document.querySelectorAll('.it input[type=checkbox]')].filter(c => c.checked).map(c => items[+c.dataset.i]);
   const sync = () => { const n = pick().length; $('#go').textContent = `批量出大纲（${n} 个）`; $('#go').disabled = !!running || !n; };
-  document.querySelectorAll('input[type=checkbox]').forEach(c => c.onchange = sync);
+  document.querySelectorAll('.it input[type=checkbox]').forEach(c => c.onchange = sync);
   sync();
   const app = await chrome.runtime.sendMessage({ type: 'app-ok' }).catch(() => null);
   $('#hint').textContent = app && app.ok ? '软件已连接 · 每个视频有字幕约 1 分钟，没字幕要转写' : '⚠ 没连上 FrameScribe 软件：先打开软件';
   $('#go').onclick = async () => {
     const sel = pick();
     const name = $('#group').value.trim() || group || '网页视频';
-    const r = await chrome.runtime.sendMessage({ type: 'lb-start', group: name, source: res.url, items: sel.map(x => ({ key: keyOf(x), url: urlOf(x), title: x.title, site: x.site })) });
+    const r = await chrome.runtime.sendMessage({ type: 'lb-start', group: name, source: res.url, opts: { note: $('#note').checked }, items: sel.map(x => ({ key: keyOf(x), url: urlOf(x), title: x.title, site: x.site })) });
     if (r && r.ok) window.close(); else $('#hint').textContent = (r && r.detail) || '开始不了';
   };
 })();

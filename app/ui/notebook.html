@@ -14,6 +14,7 @@
   <div class="chip" id="asrStat"></div>
   <button id="jotBtn" class="ghost jotbtn" title="开着时，新建的记录是随笔：不带字幕，整理成短随笔（看电影、审美积累用）。已有的记录在右边单独切换">随笔模式 · 关</button>
   <button id="recBtn" class="ghost recbtn" title="把电脑正在播放的声音转成文字，当作这节课的字幕">● 开始听课</button>
+  <button id="openBatch" class="ghost batchbtn" title="贴一批视频网址，浏览器插件挨个打开：取字幕或转写、出大纲、配截图，可以再写完整笔记">▤ 批量整理</button>
   <div class="engine-chip" id="engineChip"></div>
   <button id="openSettings" class="ghost">⚙ 设置</button>
 </header>
@@ -75,7 +76,15 @@
     <section>
       <h3>导出位置</h3>
       <input id="exportRoot" class="wide" spellcheck="false" placeholder="D:\…\Obsidian库\FrameScribe">
-      <p class="hint">每个视频一个文件夹：原始记录 .md、字幕.md、raw.json、img\，整理版是「…-整理.md」。</p>
+      <p class="hint">每个视频一个文件夹：原始记录 .md、字幕.md、raw.json、img\，整理版是「…-整理.md」，大纲是「…-大纲.md」，完整笔记是「…-笔记.md」。</p>
+      <div class="row">
+        <label class="chk" title="在网页的大纲面板里取完字幕、转写停下时，就把全文写进这个视频的导出文件夹。以后想按全文再让 AI 整理别的东西，文件一直在"><input type="checkbox" id="saveSubs"> 取字幕 / 转写后，把全文存成「字幕.md」</label>
+        <button type="button" id="backfillSubs" class="ghost" title="以前出过大纲、导出过的视频：文件夹里没有字幕.md 的补上（没导出过的不会新建文件夹）">给以前的记录补存字幕</button>
+        <span id="backfillOut" class="hint"></span>
+      </div>
+      <div class="row">
+        <label title="生成完整笔记时，Claude Code / Codex 最多看几张截图（你按键截的优先，其余从自动截的画面里按时间均匀挑）。用 API 时按下面 API 里的「最多几张」">完整笔记最多用 <input id="noteImages" type="number" min="0" max="80" style="width:70px"> 张截图</label>
+      </div>
       <label class="blk">随笔导出位置 <input id="jotRoot" class="wide" spellcheck="false"></label>
       <p class="hint">随笔不带字幕，只有截图、你写的话和一篇短随笔。留空 = 上面的导出位置下的「随笔」文件夹。</p>
     </section>
@@ -127,6 +136,25 @@
     </section>
 
     <div class="sh-foot"><span class="sp"></span><button type="button" id="saveSettings" class="primary">保存</button></div>
+  </form>
+</dialog>
+
+<dialog id="batch">
+  <form method="dialog" class="sheet">
+    <div class="sh-head"><h2>批量整理</h2><span class="chip" id="bExt"></span><span class="sp"></span><button value="cancel" class="ghost">关闭</button></div>
+    <p class="hint">贴视频网址，一行一个。浏览器插件会开一个标签页挨个打开它们：有字幕取字幕，没字幕静音倍速转写；然后出大纲、存全文，按下面勾的配截图、写完整笔记。这个窗口可以关，批量照常跑。</p>
+    <textarea id="bUrls" class="wide" rows="7" spellcheck="false" placeholder="https://www.youtube.com/watch?v=…&#10;https://www.youtube.com/playlist?list=…　　整个播放列表&#10;https://www.bilibili.com/video/BV…　　　多 P 的每一 P 都做；带 ?p=3 就只做第 3 P&#10;https://vimeo.com/…&#10;https://…　　　　　　　　　　　　　　　一篇嵌着 YouTube / Vimeo 视频的教程网页"></textarea>
+    <div class="row">
+      <label title="填了：这批单个视频归成一门课，按贴的顺序编号，写一份总目录。不填：单个视频各自独立，由 AI 分类。播放列表、多 P 视频总是各自成一门课">课程名 <input id="bGroup" spellcheck="false" placeholder="可空" style="width:16em"></label>
+      <label class="chk" title="取字幕的视频按间隔跳着截图（每个视频多约 1 分钟），大纲每章配一张，完整笔记也用这些图"><input type="checkbox" id="bShots" checked> 配截图</label>
+      <label class="chk" title="大纲之外，再让 AI 按全文和截图写一篇详细的知识笔记（…-笔记.md）。每个视频多几分钟，也更费额度"><input type="checkbox" id="bNote"> 生成完整笔记</label>
+    </div>
+    <div class="sh-foot"><span class="hint" id="bHint"></span><span class="sp"></span><button type="button" id="bStop" class="ghost danger" style="display:none">停止批量</button><button type="button" id="bGo" class="primary">开始</button></div>
+    <div id="bNotes" class="bnotes"></div>
+    <section id="bRun" style="display:none">
+      <h3 id="bHead">进度</h3>
+      <div id="bList" class="blist"></div>
+    </section>
   </form>
 </dialog>
 

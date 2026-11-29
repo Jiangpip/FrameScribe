@@ -76,6 +76,15 @@ async function onApp(m) {
       try { subs = await chrome.tabs.sendMessage(t.id, { type: 'fetch-subs', bvid: m.bvid, p: m.p }); if (subs) break; } catch (e) { /* 这个标签页没有内容脚本 */ }
     }
     appSend({ rid: m.rid, subs });
+  } else if (m.type === 'batch') {
+    // 软件的「批量整理」：贴进去的网址已经认好了，这里开批量标签页挨个做（和弹窗的「按页批量」是同一套）
+    let r;
+    try {
+      r = m.op === 'start' ? await lbHandle({ type: 'lb-start', append: true, ...(m.job || {}) })
+        : m.op === 'stop' ? await lbHandle({ type: 'lb-stop' })
+        : await lbHandle({ type: 'lb-status' });
+    } catch (e) { r = { ok: false, detail: String(e.message || e) }; }
+    appSend({ ...r, rid: m.rid });
   }
 }
 // —— 保利威回放页：内容脚本用长连接把转写的声音、进度交给软件；软件推回来的消息（转出一句、大纲好了）转给它们 ——
@@ -413,20 +422,56 @@ async function lbHandle(msg, sender) {
     case 'app-ok': return { ok: !!appWs };
     case 'lb-status': return { batch: await lbGet() };
     case 'lb-start': {
+      // 每一项可以自带课程名和课里的序号（group / gidx，软件的「批量整理」用；没带就用这一批的 group 和排队顺序）、
+      // 这一项的选项 opts（{ shots, note }，没带就按面板上勾的）、expand（先打开页面把播放列表 / 多 P 视频展开成一个个视频）
       const old = await lbGet();
-      if (old && old.running) return { ok: false, detail: '已经有一个批量在跑，先停掉它' };
-      const items = (msg.items || []).filter(x => x && x.url && x.key).map((x, i) => ({ key: String(x.key), url: String(x.url), title: String(x.title || ''), idx: i + 1, st: '', detail: '' }));
+      if (old && old.running && !msg.append) return { ok: false, detail: '已经有一个批量在跑，先停掉它' };
+      const opts = msg.opts && typeof msg.opts === 'object' ? { shots: msg.opts.shots == null ? undefined : !!msg.opts.shots, note: msg.opts.note == null ? undefined : !!msg.opts.note } : undefined;
+      const items = (msg.items || []).filter(x => x && x.url && x.key).map(x => ({
+        key: String(x.key), url: String(x.url), title: String(x.title || ''), idx: 0, st: '', detail: '',
+        ...(x.group != null ? { group: String(x.group).slice(0, 100) } : {}), ...(+x.gidx ? { gidx: +x.gidx } : {}), ...(x.expand ? { expand: true } : {}), ...(opts ? { opts } : {})
+      }));
       if (!items.length) return { ok: false, detail: '没有选视频' };
+      if (old && old.running) { // 正在跑：接在队尾（已经在队列里的不重复加）
+        const have = new Set(old.items.map(x => x.key)), add = items.filter(x => !have.has(x.key));
+        old.items.push(...add);
+        old.items.forEach((x, i) => { x.idx = i + 1; });
+        await lbSet(old);
+        return { ok: true, appended: true, added: add.length };
+      }
+      items.forEach((x, i) => { x.idx = i + 1; });
       const tab = await chrome.tabs.create({ url: items[0].url, active: true });
       await lbSet({ running: true, tabId: tab.id, group: String(msg.group || '网页视频').slice(0, 100), source: String(msg.source || ''), items, startedAt: Date.now() });
-      return { ok: true };
+      return { ok: true, added: items.length };
     }
     case 'lb-stop': { const b = await lbGet(); if (b) { b.running = false; await lbSet(b); } return { ok: true }; }
     case 'lb-focus': { const b = await lbGet(); if (b && b.tabId) { try { const t = await chrome.tabs.update(b.tabId, { active: true }); await chrome.windows.update(t.windowId, { focused: true }); } catch (e) {} } return { ok: true }; }
     case 'lb-mine': { // 面板问：我（这个标签页）是不是批量标签页？是的话现在该做哪个
       const b = await lbGet(), cur = lbCur(b);
       if (!b || !b.running || !sender.tab || sender.tab.id !== b.tabId || !cur) return { job: null };
-      return { job: { group: b.group, item: cur, total: b.items.length, done: b.items.filter(x => x.st).length } };
+      const done = b.items.filter(x => x.st).length;
+      // item.idx 给面板当「课里第几个」用：这一项自带序号就用它的
+      return { job: { group: cur.group != null ? cur.group : b.group, item: { ...cur, idx: cur.gidx || cur.idx }, pos: done + 1, total: b.items.length, done, opts: cur.opts || {} } };
+    }
+    case 'lb-expand': { // 面板把一个播放列表 / 多 P 视频展开成了一个个视频：换掉原来那一项，接着做
+      const b = await lbGet();
+      if (!b || !b.running || !sender.tab || sender.tab.id !== b.tabId) return { ok: false };
+      const i = b.items.findIndex(x => x.key === msg.key && x.expand && !x.st);
+      if (i < 0) return { ok: false };
+      const it = b.items[i], have = new Set(b.items.map(x => x.key));
+      const add = (msg.items || []).filter(x => x && x.key && x.url && !have.has(String(x.key)) && have.add(String(x.key))).map((x, k) => ({
+        key: String(x.key), url: String(x.url), title: String(x.title || ''), idx: 0, st: '', detail: '',
+        // 展开后只有它自己（单 P 视频）：课程名和序号照原来那一项的；真是一个列表：用列表自己的名字，按列表顺序
+        ...(msg.single ? { ...(it.group != null ? { group: it.group } : {}), ...(it.gidx ? { gidx: it.gidx } : {}) } : { group: String(msg.group || '').slice(0, 100), gidx: +x.gidx || k + 1 }),
+        ...(it.opts ? { opts: it.opts } : {})
+      }));
+      if (add.length) b.items.splice(i, 1, ...add);
+      else if ((msg.items || []).length) b.items.splice(i, 1); // 里面的视频都已经在队列里了
+      else { it.st = 'fail'; it.detail = String(msg.detail || '没读到里面的视频'); }
+      b.items.forEach((x, k) => { x.idx = k + 1; });
+      if (msg.stay && add.length === 1) { await lbSet(b); return { ok: true, n: 1 }; } // 就是现在这一页：不用跳，面板下一秒自己接着做
+      await lbNext(b);
+      return { ok: true, n: add.length, finished: !b.running };
     }
     case 'lb-done': {
       const b = await lbGet();

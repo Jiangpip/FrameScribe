@@ -15,7 +15,7 @@ Bilibili · YouTube · course replays · any local player. Grabs subtitles when 
 | `Alt+L` | "Lecture mode": transcribes whatever your PC is playing, sentence by sentence, on-device |
 | "Export & organize" | Your AI reads screenshots + subtitles + your notes and writes a Markdown note with clickable timestamps |
 
-On Bilibili, YouTube, Vimeo and course replays, the 📒 panel grabs subtitles (or transcribes), builds a chapter outline you can click to seek; a YouTube playlist, or every Vimeo/YouTube video embedded in a web page, can be batched into outlines plus an index page.
+On Bilibili, YouTube, Vimeo and course replays, the 📒 panel grabs subtitles (or transcribes), builds a chapter outline you can click to seek; a YouTube playlist, or every Vimeo/YouTube video embedded in a web page, can be batched into outlines plus an index page. The full transcript is saved next to the outline (`字幕.md`); tick "完整笔记" to also get a detailed note written from the transcript and screenshots; and "▤ 批量整理" in the app takes a list of video URLs (YouTube / Vimeo / Bilibili videos, playlists, multi-part videos, pages with embedded videos) and works through them.
 
 ![outline](docs/media/demo-outline.gif)
 

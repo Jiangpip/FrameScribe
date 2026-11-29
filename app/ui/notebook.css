@@ -191,6 +191,27 @@ dialog::backdrop { background: #000a; }
 .wkeys { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px 18px; font-size: 13px; }
 .wkeys div { display: flex; align-items: center; gap: 10px; }
 .wkeys kbd { min-width: 64px; text-align: center; color: var(--accent); border-color: var(--accent); }
+/* 批量整理 */
+.batchbtn { white-space: nowrap; }
+.batchbtn.on { color: var(--accent2); border-color: var(--accent2); }
+#batch textarea { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: 13px/1.6 var(--mono); outline: none; resize: vertical; white-space: pre; }
+#batch textarea:focus { border-color: var(--accent); }
+.bnotes { font-size: 12px; line-height: 1.7; margin-top: 8px; }
+.bnotes div { color: var(--warn); overflow-wrap: anywhere; }
+.bnotes div.ok { color: var(--dim); }
+.bnotes code { font-size: 11px; }
+.blist { max-height: 40vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.blist .bi { display: grid; grid-template-columns: 26px 1fr auto; gap: 8px; align-items: baseline; padding: 5px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.blist .bi:last-child { border-bottom: 0; }
+.blist .bi .ic { font-family: var(--mono); text-align: center; color: var(--dim); }
+.blist .bi.ok .ic { color: var(--ok); } .blist .bi.fail .ic { color: var(--bad); } .blist .bi.cur .ic { color: var(--accent2); }
+.blist .bi.cur { background: #3cc8d812; }
+.blist .bi .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.blist .bi .tt:hover { color: var(--accent2); }
+.blist .bi .tt small { color: var(--dim); margin-left: 6px; }
+.blist .bi .tg { font: 11px var(--mono); color: var(--dim); white-space: nowrap; }
+.blist .bi .tg b { color: var(--ok); font-weight: 400; } .blist .bi .tg i { color: var(--accent2); font-style: normal; }
+.blist .bi .why { grid-column: 2 / 4; color: var(--warn); font-size: 12px; white-space: normal; }
 /* 归类：分类 / 课程 / 知识点 */
 .place { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin-top: 8px; font-size: 13px; }
 .place input { font: inherit; font-size: 13px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; width: 9em; }

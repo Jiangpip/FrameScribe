@@ -217,6 +217,7 @@
       if (!wasPaused) main('play');
       flash(`截了 ${n} 张图，大纲每章会配一张`, 4000);
     }
+    if (noteOn()) makeNote(m.id); // 截图截完再写笔记，笔记里才有图
     return { ok: true };
   }
   async function startRun() {
@@ -264,6 +265,7 @@
     await refresh();
     if (reason) flash(reason, 6000);
     if (finished && ui.auto.checked && !(data && data.outline)) makeOutline();
+    if (finished && noteOn() && !lbBusy) makeNote(sid, true); // 按页批量里由批量流程自己安排（截完图再写）
   }
   function closeSeg(at) {
     if (run.segStart != null && at > run.segStart) run.ranges.push([run.segStart, at]);
@@ -370,6 +372,9 @@
     } else if (m.type === 'lec-outline-done') {
       flash(m.ok ? '大纲生成好了' : '生成大纲失败：' + m.detail, m.ok ? 3000 : 8000);
       refresh();
+    } else if (m.type === 'lec-note-done') {
+      flash(m.ok ? '完整笔记写好了：点「笔记本」，在软件里可以直接用 Obsidian 打开' : '写笔记失败：' + m.detail, m.ok ? 6000 : 8000);
+      refresh();
     }
   }
   async function makeOutline() {
@@ -377,6 +382,14 @@
     if (!r || !r.ok) return flash('生成不了：' + ((r && r.detail) || '没连上 FrameScribe 软件'), 6000);
     if (data && data.session) data.session.job = { state: 'running', step: '生成大纲…', startedAt: Date.now() };
     render();
+  }
+  // 完整笔记：软件把全文 + 截图交给 AI 写一篇详细的知识笔记（排在这个视频的大纲后面；还没有大纲的软件会先出大纲）
+  async function makeNote(id = sid, quiet) {
+    const r = await ask({ type: 'lec-note', sid: id });
+    if (!r || !r.ok) { flash('生成不了笔记：' + ((r && r.detail) || '没连上 FrameScribe 软件'), 6000); return false; }
+    if (!quiet) flash('已交给软件写完整笔记（排在大纲后面，要几分钟），写好会提示', 5000);
+    if (id === sid) { if (data && data.session && !(data.session.job && data.session.job.state === 'running')) data.session.job = { state: 'running', engine: '生成笔记', step: '排队中…', startedAt: Date.now() }; render(); }
+    return true;
   }
 
   // —— 界面（Shadow DOM，不受页面样式影响） ——
@@ -454,9 +467,10 @@
           <button class="b pri bgo">开始批量</button>
           <button class="b bstop">停止批量</button>
         </div>
-        <div class="row vid-only">
+        <div class="row vid-only" style="flex-wrap:wrap">
           <button class="b pri go">开始转写</button>
           <button class="b mk">生成大纲</button>
+          <button class="b mkn" title="让 AI 按全文（字幕 / 转写）和截图写一篇详细的知识笔记「…-笔记.md」：知识结构、原理、步骤、参数都写出来">生成笔记</button>
           <span style="flex:1"></span>
           <button class="b blist" style="display:none" title="打开这个播放列表的批量页：整个列表一个个取字幕、出大纲和总目录">批量这个列表</button>
           <button class="b nb" title="在桌面软件里打开这节课的记录">笔记本</button>
@@ -466,6 +480,7 @@
           <label title="转写时不出声，你可以去看别的"><input type="checkbox" class="mute" checked>不出声</label>
           <label class="vid-only" title="整节转完自动交给 AI 生成大纲"><input type="checkbox" class="auto" checked>转完自动生成大纲</label>
           <label title="取字幕时按间隔跳着截图（每个视频多约 1 分钟），大纲每章配一张"><input type="checkbox" class="shots" checked>配截图</label>
+          <label title="大纲之外，再让 AI 按全文和截图写一篇详细的知识笔记（…-笔记.md）。比大纲慢几分钟，也更费额度；批量时每个视频都会写"><input type="checkbox" class="note">完整笔记</label>
         </div>
         <div class="job vid-only"></div>
         <div class="row brow" style="display:none"><span class="bnote"></span><button class="b bstop2">停止批量</button></div>
@@ -478,16 +493,17 @@
     <div class="need hide"><b>👆 在这个页面上点一下，转写才能开始</b><span></span></div>`;
     const q = s => root.querySelector(s);
     ui.need = q('.need');
-    Object.assign(ui, { fab: q('.fab'), panel: q('.panel'), ttl: q('.ttl'), st: q('.st'), bar: q('.bar'), go: q('.go'), mk: q('.mk'), nb: q('.nb'),
-      rate: q('.rate'), mute: q('.mute'), auto: q('.auto'), shots: q('.shots'), job: q('.job'), body: q('.body'), search: q('.search'), input: q('.search input'), toast: q('.toast'),
+    Object.assign(ui, { fab: q('.fab'), panel: q('.panel'), ttl: q('.ttl'), st: q('.st'), bar: q('.bar'), go: q('.go'), mk: q('.mk'), mkn: q('.mkn'), nb: q('.nb'),
+      rate: q('.rate'), mute: q('.mute'), auto: q('.auto'), shots: q('.shots'), note: q('.note'), job: q('.job'), body: q('.body'), search: q('.search'), input: q('.search input'), toast: q('.toast'),
       bgo: q('.bgo'), bstop: q('.bstop'), brow: q('.brow'), bnote: q('.bnote') });
     ui.bgo.onclick = startBatch;
     ui.bstop.onclick = () => stopBatch();
     q('.bstop2').onclick = () => stopBatch();
-    try { const o = JSON.parse(localStorage.getItem('bn-polyv-opts') || '{}'); if (o.rate) ui.rate.value = o.rate; if (o.mute != null) ui.mute.checked = o.mute; if (o.auto != null) ui.auto.checked = o.auto; if (o.shots != null) ui.shots.checked = o.shots; } catch (e) {}
-    const saveOpts = () => { try { localStorage.setItem('bn-polyv-opts', JSON.stringify({ rate: ui.rate.value, mute: ui.mute.checked, auto: ui.auto.checked, shots: ui.shots.checked })); } catch (e) {} };
+    try { const o = JSON.parse(localStorage.getItem('bn-polyv-opts') || '{}'); if (o.rate) ui.rate.value = o.rate; if (o.mute != null) ui.mute.checked = o.mute; if (o.auto != null) ui.auto.checked = o.auto; if (o.shots != null) ui.shots.checked = o.shots; if (o.note != null) ui.note.checked = o.note; } catch (e) {}
+    const saveOpts = () => { try { localStorage.setItem('bn-polyv-opts', JSON.stringify({ rate: ui.rate.value, mute: ui.mute.checked, auto: ui.auto.checked, shots: ui.shots.checked, note: ui.note.checked })); } catch (e) {} };
     ui.rate.onchange = () => { saveOpts(); if (run) { run.rate = +ui.rate.value; main('rate', { v: run.rate }); } };
-    ui.mute.onchange = saveOpts; ui.auto.onchange = saveOpts; ui.shots.onchange = saveOpts;
+    ui.mute.onchange = saveOpts; ui.auto.onchange = saveOpts; ui.shots.onchange = saveOpts; ui.note.onchange = saveOpts;
+    ui.mkn.onclick = () => makeNote();
     if (BL) ui.fab.style.bottom = '58px'; // B 站页右下角已经有截图计数的小条（content.js），放它上面
     ui.fab.onclick = () => toggle(true);
     q('.x').onclick = () => toggle(false);
@@ -574,6 +590,8 @@
     const jobRunning = job && job.state === 'running';
     ui.mk.disabled = !appOk || n < 5 || jobRunning;
     ui.mk.textContent = data && data.outline ? '重新生成大纲' : '生成大纲';
+    ui.mkn.disabled = !appOk || n < 5 || jobRunning;
+    ui.mkn.textContent = data && data.note ? '重新生成笔记' : '生成笔记';
     ui.go.disabled = !appOk && !run;
     if (!run && n0 && s && s.subs && s.subs.lan && s.subs.lan !== 'asr') { ui.go.textContent = '已取字幕'; ui.go.disabled = true; ui.go.title = '全文来自视频字幕，不用再转写'; }
     ui.job.textContent = jobRunning ? `⏳ ${job.engine || 'AI'}：${job.step || '处理中…'}` : job && job.state === 'error' ? `✗ 上次处理失败：${job.detail || ''}` : '';
@@ -593,6 +611,9 @@
     ui.bar.innerHTML = dur ? cov.map(r => `<i style="left:${r[0] / dur * 100}%;width:${(r[1] - r[0]) / dur * 100}%"></i>`).join('') + (st ? `<u style="left:${Math.min(100, st.vt / 10 / dur)}%"></u>` : '') : '';
   }
   // B 站没取到字幕的原因（没登录 / 没有字幕），写在「开始转写」的说明前面
+  // B 站没登录时只能试看 1 分钟，到点弹出登录框、视频停住：转写到这里就走不下去了
+  const BL_WALL = 'B 站没登录，只能试看 1 分钟：在这个浏览器里登录 B 站后再转写（登录后有 AI 字幕的视频可以直接「取字幕」，不用放一遍）';
+  const blLoginWall = () => BL && [...document.querySelectorAll('[class*="bili-mini-login"], .login-scan-wp, .bili-mini-mask')].some(e => e.offsetParent && e.getBoundingClientRect().width > 200);
   const blNoCaps = () => { const c = BL && blCaps.get(curVid()); return !c || c.status === 'ok' ? '' : c.status === 'need_login' ? '没登录 B 站，取不到字幕（AI 字幕要登录）。登录后刷新页面就能直接「取字幕」；不登录也可以转写。<br><br>' : '这个视频没有字幕（也没有 AI 字幕）。<br><br>'; };
   function renderBody() {
     if (!root || !open || onPlaylist()) return;
@@ -639,6 +660,7 @@
   const groupName = L => (L.channel ? L.channel + ' - ' : '') + L.title;
   const sleep = ms => VID ? main('sleep', { ms }, ms + 60000).then(r => r || new Promise(res => setTimeout(res, 50))) : new Promise(r => setTimeout(r, ms));
   const shotsOn = () => !ui.shots || ui.shots.checked;
+  const noteOn = () => !!(ui.note && ui.note.checked);
 
   // YouTube 配截图：取字幕不用放视频，所以按间隔跳着截（最多约 30 张，画面没变的不要），大纲每章配一张
   // 在后台标签页里也能截（实测 1080p、每跳一次 2–4 秒）；note(进度文字)，stop() 返回 true 就停
@@ -706,7 +728,7 @@
       const more = read(); if (more.length === items.length) break; items = more;
     }
     const chEl = [...document.querySelectorAll('a[href^="/@"]')].find(a => a.textContent.trim() && !a.closest('#masthead, ytd-masthead, #guide'));
-    return { id: L, title: document.title.replace(/^\(\d+\)\s*/, '').replace(/\s*-\s*YouTube$/, '').trim(), channel: chEl ? chEl.textContent.trim() : '', items: items.map(x => ({ ...x, st: '', detail: '' })) };
+    return { id: L, title: document.title.replace(/^\(\d+\)\s*/, '').replace(/\s*-\s*YouTube$/, '').trim(), channel: chEl ? chEl.textContent.trim().replace(/^by\s+/i, '') : '', items: items.map(x => ({ ...x, st: '', detail: '' })) };
   }
   async function loadPlaylistView() {
     plItems = await collectPlaylist();
@@ -721,7 +743,7 @@
     if (!plItems.items.length) return flash('没读到列表里的视频：往下滚一下页面再试');
     const L = plItems;
     // 已经有大纲的直接算做完；有文字没大纲的照样过一遍（会补上大纲）
-    for (const it of L.items) { const h = plHave['yt_' + it.v]; if (h && h.outline && (h.keys > 0 || !shotsOn())) it.st = 'had'; }
+    for (const it of L.items) { const h = plHave['yt_' + it.v]; if (h && h.outline && (h.keys > 0 || !shotsOn()) && (h.note || !noteOn())) it.st = 'had'; }
     const b = await bupdate(x => {
       const old = x.lists.findIndex(l => l.id === L.id);
       if (old >= 0) x.lists[old] = L; else x.lists.push(L);
@@ -769,11 +791,11 @@
     const sid0 = 'yt_' + it.v;
     const have = await ask({ type: 'lec-get', sid: sid0 }, 8000);
     if (!have || !have.ok) { note('没连上 FrameScribe 软件，等它连上…'); await sleep(5000); return; }
-    const needSubs = !(have.exists && have.body && have.body.length), needKeys = shotsOn() && !(have.keys > 0);
+    const needSubs = !(have.exists && have.body && have.body.length), needKeys = shotsOn() && !(have.keys > 0), needNote = noteOn() && !have.note;
     if (!needSubs) { // 以前取过：记进这个列表，缺大纲就补；不缺截图就不用等视频了
       await ask({ type: 'lec-join', sid: sid0, group: groupName(L), idx: it.idx });
       if (!have.outline) await ask({ type: 'lec-outline', sid: sid0 });
-      if (!needKeys) { await setItem(L, it.v, 'had'); return batchNext(L); }
+      if (!needKeys) { if (needNote) await ask({ type: 'lec-note', sid: sid0 }); await setItem(L, it.v, 'had'); return batchNext(L); }
     }
     let t0 = Date.now(), adSince = 0, s = null, lastPlay = 0, reloaded = false;
     for (;;) {
@@ -814,6 +836,7 @@
       if (!(await stillMine()) || ytId() !== it.v) return;
       if (!n) note('这个视频没截到图');
     }
+    if (needNote) await ask({ type: 'lec-note', sid: sid0 }); // 截完图再排笔记
     await setItem(L, it.v, needSubs ? 'ok' : 'had');
     return batchNext(L);
   }
@@ -846,14 +869,42 @@
   }
   // —— 按页批量（插件图标弹窗发起）：后台记着批量标签页和做到第几个；这个标签页每打开一个视频，就自动处理它 ——
   // 有字幕取字幕；没字幕就静音倍速转写；交给软件出大纲（同一门课写进一份总目录）；配截图；做完告诉后台跳下一个
+  // 软件的「批量整理」（贴网址）走的也是这一套，多了三样：B 站视频；每一项自带课程名 / 序号 / 选项；
+  // 「先展开」的项 —— YouTube 播放列表页、没写第几 P 的 B 站视频页，打开后先把里面的视频列出来交给后台，再一个个做
   let lbBusy = false;
+  const expandKey = () => onPlaylist() ? 'ytl_' + (new URL(location.href).searchParams.get('list') || '').replace(/[^\w-]/g, '') : BL && blKey() && !blKey().ep ? 'blv_' + blKey().bvid : '';
+  async function lbExpand(job) {
+    let items = [], group = '', detail = '', single = false;
+    flash('批量整理：正在看这里面有几个视频…', 20000);
+    if (onPlaylist()) {
+      let L = await collectPlaylist();
+      for (let i = 0; i < 10 && !L.items.length; i++) { await sleep(1000); L = await collectPlaylist(); } // 列表还没画出来
+      group = groupName(L);
+      items = L.items.map(x => ({ key: 'yt_' + x.v, url: 'https://www.youtube.com/watch?v=' + x.v, title: x.title, gidx: x.idx }));
+      if (!items.length) detail = '没读到这个播放列表里的视频（私有列表，或者页面没加载出来）';
+    } else {
+      const k = blKey();
+      try {
+        const info = await BN_bili.videoInfo(k.bvid), pages = info.pages || [];
+        if (pages.length > 1) {
+          group = (info.owner && info.owner.name ? info.owner.name + ' - ' : '') + info.title;
+          items = pages.map((p, i) => { const n = +p.page || i + 1; return { key: `${k.bvid}_p${n}`, url: `https://www.bilibili.com/video/${k.bvid}/${n > 1 ? '?p=' + n : ''}`, title: p.part || 'P' + n, gidx: n }; });
+        } else { single = true; items = [{ key: `${k.bvid}_p1`, url: `https://www.bilibili.com/video/${k.bvid}/`, title: info.title }]; }
+      } catch (e) { detail = '查不到这个视频：' + String(e.message || e); }
+    }
+    const stay = items.length > 0 && items[0].key === curSid(); // 第一个就是现在这一页：不用再跳一次
+    await send({ type: 'lb-expand', key: job.item.key, items, group, detail, single, stay: stay && (single || items.length === 1) });
+    if (items.length > 1) flash(`批量整理：「${group}」里有 ${items.length} 个视频，开始一个个做`, 5000);
+  }
   async function lbTick() {
-    if (lbBusy || !VID || BL || !curVid()) return; // 按页批量只收 YouTube / Vimeo
+    if (lbBusy || !VID || (!curVid() && !expandKey())) return;
     lbBusy = true;
     try {
       const r = await send({ type: 'lb-mine' });
       const job = r && r.job;
-      if (!job || job.item.key !== curSid()) return;
+      if (!job) return;
+      if (job.item.expand) { if (job.item.key === expandKey()) await lbExpand(job); return; }
+      if (job.item.key !== curSid()) return;
       let res;
       try { res = await lbOne(job); } catch (e) { res = { ok: false, detail: String(e && e.message || e) }; }
       if (res && res.skip) return;
@@ -864,14 +915,16 @@
         const n = s => (d.items || []).filter(x => x.st === s).length;
         bNote = ''; renderBatchNote();
         const bad = (d.items || []).find(x => x.st === 'fail');
-        flash(`按页批量做完了：新做 ${n('ok')} 个，以前就有 ${n('had')} 个，失败 ${n('fail')} 个。大纲在软件里排队生成，生成完自动写进「${job.group}-总目录」`
+        flash(`批量做完了：新做 ${n('ok')} 个，以前就有 ${n('had')} 个，失败 ${n('fail')} 个。大纲${job.opts && job.opts.note ? '和笔记' : ''}在软件里排队生成${job.group ? `，生成完自动写进「${job.group}-总目录」` : ''}`
           + (bad ? `\n失败的：${bad.title || bad.key} —— ${bad.detail || '原因不明'}` : ''), bad ? 30000 : 15000);
       }
     } finally { lbBusy = false; }
   }
   async function lbOne(job) {
-    const { group, item, total } = job, sid0 = item.key;
-    const note = s => { bNote = `按页批量 · ${group} · ${item.idx}/${total} · ${s}`; renderBatchNote(); };
+    const { group, item, total } = job, sid0 = item.key, O = job.opts || {};
+    // 这一项自带选项（软件的「批量整理」里勾的）就用它的，没带按面板上勾的
+    const wantShots = O.shots != null ? !!O.shots : shotsOn(), wantNote = O.note != null ? !!O.note : noteOn();
+    const note = s => { bNote = `批量${group ? ' · ' + group : ''} · ${job.pos || item.idx}/${total} · ${s}`; renderBatchNote(); };
     if (!root) build();
     if (!open) toggle(true);
     await main('ytmute', { on: true });
@@ -884,7 +937,8 @@
     for (;;) {
       if (curSid() !== sid0) return { skip: true };
       s = await main('state', {}, 1500);
-      if (s && s.ready && !s.ad && s.info && s.info.id === curVid() && s.dur) {
+      if (BL) await blLoad(); // B 站的视频信息和字幕是插件这边问接口的
+      if (BL ? (s && s.ready && s.dur && blMeta.has(curVid())) : (s && s.ready && !s.ad && s.info && s.info.id === curVid() && s.dur)) {
         // Vimeo 的作者、发布日期是另外查的（oEmbed），最多再等 5 秒，文件夹名和笔记里才有日期
         if (!readyAt) readyAt = Date.now();
         if (!VM || (s.info.author && s.info.date) || Date.now() - readyAt > 5000) break;
@@ -905,13 +959,13 @@
     // 以前只转写了一部分（中途停了、被浏览器拦了）：不算做过，接着转没转的部分；有字幕就改取字幕
     const subs0 = have.session && have.session.subs;
     if (hadText && subs0 && subs0.lan === 'asr' && coveredSec() < s.dur - 10) hadText = gotText = false;
-    const needKeys = shotsOn() && !(have.keys > 0);
+    const needKeys = wantShots && !(have.keys > 0);
     if (hadText) { // 以前做过：记进这门课，缺大纲就补
       await ask({ type: 'lec-join', sid: sid0, group, idx: item.idx });
       if (!have.outline) await ask({ type: 'lec-outline', sid: sid0 });
-    } else if (s.info.caps) {
+    } else if (BL ? hasCaps() : s.info.caps) {
       note('取字幕…');
-      const r = await main('subs', {}, 25000);
+      const r = BL ? await blSubs() : await main('subs', {}, 25000);
       if (r && r.ok && r.vid === curVid()) {
         const a = await ask({ type: 'lec-subs', session: m, body: r.lines, lan: r.lang, lanDoc: `${SITE_NAME} ${r.asr ? '自动字幕' : '字幕'} · ${r.name}` }, 20000);
         if (!a || !a.ok) return { ok: false, detail: (a && a.detail) || '交给软件失败' };
@@ -942,6 +996,7 @@
           continue;
         }
         note(`转写中 ${s.dur ? Math.min(100, Math.round(coveredSec() / s.dur * 100)) : 0}%…`);
+        if (s2 && s2.paused && Date.now() - still > 8000 && blLoginWall()) { await stopRun(); return { ok: false, detail: BL_WALL }; }
         if (s2 && s2.vt !== lastVt) { lastVt = s2.vt; still = Date.now(); }
         else if (Date.now() - still > 45000) note('视频没在播放：点一下这个标签页里的视频，会接着转写');
         if (Date.now() - t1 - (run.lockedMs || 0) > limit) { await stopRun('转写超时'); return { ok: false, detail: '转写超时' }; }
@@ -954,7 +1009,8 @@
       if (curSid() !== sid0) return { skip: true };
       if (!n) note('这个视频没截到图');
     }
-    await ask({ type: 'lec-index', group });
+    if (wantNote && !have.note) await ask({ type: 'lec-note', sid: sid0 }); // 截完图再排笔记（软件里排在这个视频的大纲后面）
+    if (group) await ask({ type: 'lec-index', group });
     return { ok: true, st: hadText ? 'had' : 'ok' };
   }
 
@@ -1003,6 +1059,8 @@
     const locked = trackLock(s);
     // YouTube 换视频后播放器信息晚一两秒才更新：更新了就重画标题和按钮（「取字幕」还是「开始转写」）
     if (VID && open) { const k = s && s.info ? s.info.id + ':' + s.info.caps + ':' + (s.info.title || '') : ''; if (k !== infoKey) { infoKey = k; render(); } }
+    // B 站没登录、试看到头弹了登录框：停下来说清楚（批量里由批量流程自己处理）
+    if (run && !lbBusy && s && s.paused && Date.now() - run.lastAudio > 8000 && blLoginWall()) { await stopRun(BL_WALL); return; }
     // YouTube 放久了会弹“视频已暂停，要继续观看吗？”：转写中停住了就点继续
     if (VID && run && !locked && s && s.ready && s.paused && Date.now() - run.lastAudio > 6000 && Date.now() - run.nudged > 8000) { run.nudged = Date.now(); main('play'); }
     // 看门狗：转写中 6 秒进度没动、播放器又不是暂停的，多半是卡住了（实测停在 0 秒时再跳到 0 秒不会开始加载）：往后推半秒

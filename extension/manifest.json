@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FrameScribe 视频笔记",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "看视频时按一下就截图、记时间点、写一句；取字幕或本机转写，生成带时间的大纲，点一下跳回那一秒。B 站 · YouTube · Vimeo · 课程回放；网页里嵌入的 Vimeo / YouTube 可以按页批量出大纲。",
   "permissions": [
     "storage",

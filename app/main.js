@@ -22,6 +22,7 @@ if (!app.requestSingleInstanceLock()) { app.quit(); return; }
 const { Store } = require('./store.js');
 const org = require('./organize.js');
 const win32 = require('./win32.js');
+const batch = require('./batch.js');
 const N = org.N;
 
 const DATA = path.join(app.getPath('userData'), 'data');
@@ -43,7 +44,9 @@ const DEFAULTS = {
   crop: 'window', // window = 只截最前面的窗口；screen = 整个屏幕
   jotDefault: false, // 开着时，新建的记录是“随笔”：不带字幕，整理成短随笔（看电影、审美积累用）
   jotRoot: '',       // 随笔导出位置；空 = 导出位置下的「随笔」
-  shot: 'original'   // 插件截图清晰度：original 原画 / high 最宽 1920 / small 最宽 1280（见 SHOT）
+  shot: 'original',  // 插件截图清晰度：original 原画 / high 最宽 1920 / small 最宽 1280（见 SHOT）
+  saveSubs: true,    // 取完字幕 / 转写停下时，把全文存成导出文件夹里的「字幕.md」
+  noteImages: 30     // 生成知识笔记时最多给 AI 看几张截图（Claude Code / Codex；API 用它自己的「最多几张」）
 };
 // 插件截视频画面的尺寸和 JPEG 质量；原画 = 视频本身多大就多大（4K 视频也照截）
 const SHOT = { original: { w: 3840, q: 0.92 }, high: { w: 1920, q: 0.88 }, small: { w: 1280, q: 0.8 } };
@@ -235,6 +238,23 @@ function saveSubs(sessionId, r, force) {
   store.patchSession(sessionId, { subs: { status: r.status, lan: r.lan || '', lanDoc: r.lanDoc || '', detail: r.detail || '', count: r.body ? r.body.length : 0, at: Date.now() } });
   if (r.status === 'ok' && Array.isArray(r.body)) store.putSubs(sessionId, r.body);
   changed(sessionId);
+}
+// 全文存进导出文件夹（字幕.md）。设置里可以关
+function keepSubs(sid) {
+  if (settings.saveSubs === false) return;
+  try { org.writeTranscript(store, settings, sid); } catch (e) { log('字幕.md', sid, e); }
+}
+// 发给 API 的截图缩到最宽 1600（原画可能是 4K，二三十张太大）
+const shrink = buf => {
+  try { const im = nativeImage.createFromBuffer(buf); return im.getSize().width > 1600 ? im.resize({ width: 1600, quality: 'good' }).toJPEG(82) : buf; }
+  catch (e) { return buf; }
+};
+const aiArgs = sid => ({ store, sid, settings, fetchFn: (u, o) => net.fetch(u, o), setJob: setJob(sid), shrink });
+// 生成知识笔记：还没有大纲的先排一个大纲（笔记名、分类、章节骨架都从大纲来），笔记排在它后面
+function queueNote(sid) {
+  const r = store.load(sid);
+  if (r && !N.isScreen(r.session) && !N.isJot(r.session) && !store.outline(sid)) org.queueOutline(aiArgs(sid));
+  return org.queueNote(aiArgs(sid));
 }
 function onExt(ws, m) {
   if (m.rid && extWaiters.has(m.rid)) { const w = extWaiters.get(m.rid); extWaiters.delete(m.rid); return w(m); }
@@ -458,6 +478,7 @@ async function lecStop(reason) {
   if (asrProc) await new Promise(resolve => { l.onDone = resolve; asrProc.postMessage({ id: ++seq, type: 'stream-stop' }); setTimeout(resolve, 15000); });
   lecSave(l, true);
   store.patchSession(l.sid, { transcribing: false });
+  if (l.body.length) keepSubs(l.sid);
   lec = null;
   changed(l.sid);
   if (reason) sendWs(l.ws, { type: 'lec-ended', sid: l.sid, reason });
@@ -468,7 +489,7 @@ function lecState(sid) {
   const r = store.load(sid);
   if (!r) return { ok: true, exists: false, shot: shotCfg() };
   const s = r.session;
-  return { ok: true, exists: true, shot: shotCfg(), keys: store.keys(sid).length, session: { id: s.id, title: s.title, part: s.part, duration: s.duration, subs: s.subs || null, lec: s.lec || null, job: s.job || null, transcribing: !!(lec && lec.sid === sid), marks: r.marks.length },
+  return { ok: true, exists: true, shot: shotCfg(), keys: store.keys(sid).length, note: org.hasNote(settings, s), session: { id: s.id, title: s.title, part: s.part, duration: s.duration, subs: s.subs || null, lec: s.lec || null, job: s.job || null, transcribing: !!(lec && lec.sid === sid), marks: r.marks.length },
     body: lec && lec.sid === sid ? lec.body : (store.subs(sid) || []), outline: store.outline(sid) };
 }
 async function onLec(ws, m) {
@@ -496,6 +517,7 @@ async function onLec(ws, m) {
       Object.assign(session, groupPatch(sid, m.session.group, m.session.groupIdx));
       store.upsertSession(session);
       store.putSubs(sid, body);
+      keepSubs(sid);
       changed(sid);
       log('lec subs', sid, body.length);
       return reply({ ok: true, count: body.length });
@@ -520,7 +542,7 @@ async function onLec(ws, m) {
       const out = {};
       for (const id of (Array.isArray(m.ids) ? m.ids : []).slice(0, 1000)) {
         const r = store.load(String(id));
-        if (r) out[id] = { subs: !!(r.session.subs && r.session.subs.status === 'ok' && r.session.subs.count), outline: !!store.outline(String(id)), keys: store.keys(String(id)).length, job: r.session.job && r.session.job.state || '' };
+        if (r) out[id] = { subs: !!(r.session.subs && r.session.subs.status === 'ok' && r.session.subs.count), outline: !!store.outline(String(id)), keys: store.keys(String(id)).length, note: org.hasNote(settings, r.session), job: r.session.job && r.session.job.state || '' };
       }
       return reply({ ok: true, have: out, queued: org.outlineQueued() });
     }
@@ -542,6 +564,13 @@ async function onLec(ws, m) {
       if (lec && lec.sid === sid) lecSave(lec, true); // 还在转也能先用已有的部分生成
       org.queueOutline({ store, sid, settings, fetchFn: (u, o) => net.fetch(u, o), setJob: setJob(sid) })
         .then(r => sendWs(ws, { type: 'lec-outline-done', sid, ok: r.ok, detail: r.detail || '' }));
+      return reply({ ok: true });
+    }
+    case 'lec-note': { // 面板上勾了「完整笔记」或点了「生成笔记」
+      const sid = String(m.sid || '');
+      if (!store.load(sid)) return reply({ ok: false, detail: '没有这条记录' });
+      if (lec && lec.sid === sid) lecSave(lec, true);
+      queueNote(sid).then(r => sendWs(ws, { type: 'lec-note-done', sid, ok: r.ok, detail: r.detail || '' }));
       return reply({ ok: true });
     }
     case 'lec-open': openNotebook(String(m.sid || '')); return reply({ ok: true });
@@ -724,6 +753,47 @@ async function handle(msg, sender) {
     case 'outline':
       if (lec && lec.sid === msg.sessionId) lecSave(lec, true);
       return org.queueOutline({ store, sid: msg.sessionId, settings, fetchFn: (u, o) => net.fetch(u, o), setJob: setJob(msg.sessionId) });
+    case 'note':
+      if (lec && lec.sid === msg.sessionId) lecSave(lec, true);
+      if (rec && rec.sid === msg.sessionId) { rec.dirty = true; saveRec(rec); }
+      return queueNote(msg.sessionId);
+    case 'subs-backfill': return org.backfillSubs(store, settings);
+    // 批量整理：贴网址 → 认出视频 → 交给浏览器插件的批量标签页
+    case 'batch-start': {
+      if (!exts.size) return { ok: false, detail: '浏览器插件没连上：先打开装了 FrameScribe 插件的浏览器' };
+      const group = String(msg.group || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+      const { items, notes } = await batch.parse(String(msg.text || ''), group, (u, o) => net.fetch(u, o));
+      if (!items.length) return { ok: false, detail: notes.length ? '贴进来的网址都处理不了，原因见下面' : '先贴视频网址，一行一个', notes };
+      // 连着好几个浏览器时只交给一个：先问哪个已经在跑批量（接到它的队尾），都没有就交给第一个有回应的
+      const all = [...exts], st = await Promise.all(all.map(ws => askExt(ws, { type: 'batch', op: 'status' }, 3000)));
+      const order = [...all.filter((ws, i) => st[i] && st[i].batch && st[i].batch.running), ...all.filter((ws, i) => st[i] && !(st[i].batch && st[i].batch.running))];
+      let r = null;
+      for (const ws of order) { r = await askExt(ws, { type: 'batch', op: 'start', job: { items, group: group || '网页视频', source: 'app', opts: { shots: !!msg.shots, note: !!msg.note } } }, 10000); if (r) break; }
+      if (!r) return { ok: false, detail: '插件没有回应：到浏览器的扩展管理页把 FrameScribe 插件「重新加载」一下（这个功能要新版插件）', notes };
+      log('batch start', items.length, r.ok, r.detail || '');
+      return { ok: !!r.ok, detail: r.detail || '', count: items.length, added: r.added != null ? r.added : items.length, appended: !!r.appended, notes };
+    }
+    case 'batch-status': {
+      if (!exts.size) return { ok: false, detail: '浏览器插件没连上' };
+      const rs = await Promise.all([...exts].map(ws => askExt(ws, { type: 'batch', op: 'status' }, 3000)));
+      if (!rs.some(Boolean)) return { ok: false, detail: '插件没有回应（要新版插件：到扩展管理页重新加载）' };
+      const b = (rs.find(r => r && r.batch && r.batch.running) || rs.find(r => r && r.batch) || {}).batch || null;
+      if (!b) return { ok: true, batch: null, queued: org.outlineQueued() };
+      // 做过的视频用笔记本里的名字（知识点名 / 标题）；有没有大纲、笔记、还在不在跑
+      const items = (b.items || []).map(x => {
+        let r = null; try { r = store.load(String(x.key)); } catch (e) {}
+        const s = r && r.session;
+        return { key: x.key, url: x.url, st: x.st || '', detail: x.detail || '', expand: !!x.expand, group: x.group || '',
+          title: s ? (s.topic ? s.topic + ' · ' + s.title : s.title) : (x.title || ''),
+          outline: !!(s && store.outline(s.id)), note: !!(s && org.hasNote(settings, s)), job: s && s.job && s.job.state === 'running' ? (s.job.engine || '处理中') : '',
+          err: s && s.job && s.job.state === 'error' ? `${s.job.engine || 'AI'} 失败：${s.job.detail || ''}` : '' };
+      });
+      return { ok: true, batch: { running: !!b.running, items }, queued: org.outlineQueued() };
+    }
+    case 'batch-stop': {
+      const rs = await Promise.all([...exts].map(ws => askExt(ws, { type: 'batch', op: 'stop' }, 3000)));
+      return { ok: rs.some(r => r && r.ok) };
+    }
     case 'cancel': return org.core.cancel(msg.sessionId);
     case 'reveal': return org.core.reveal(msg.path);
     case 'test-api': {

@@ -24,7 +24,7 @@ function categories(store) {
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 const inside = (p, dir) => path.resolve(p).toLowerCase().startsWith(path.resolve(dir).toLowerCase() + path.sep) || samePath(p, dir);
 const mdHref = rel => rel.split(path.sep).join('/').replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29');
-const NAMED = ['', '-整理', '-大纲']; // 文件夹里以笔记名开头的文件：原始记录、AI 整理、大纲
+const NAMED = ['', '-整理', '-大纲', '-笔记']; // 文件夹里以笔记名开头的文件：原始记录、AI 整理、大纲、知识笔记
 function markOut(store, sid, dir, name) {
   const rec = store.load(sid);
   if (rec && !(rec.session.out && rec.session.out.dir === dir && rec.session.out.name === name)) store.patchSession(sid, { out: { dir, name } });
@@ -154,6 +154,40 @@ function exportFiles(store, sid, settings) {
   return { s, marks, body, imgs, name, dir, today, jot };
 }
 
+// —— 字幕 / 转写全文存进导出文件夹（字幕.md）：取完字幕、转写停下、出大纲时都写一次，以后想按全文再整理别的东西随时有 ——
+function writeTranscript(store, settings, sid) {
+  const rec = store.load(sid);
+  if (!rec || N.isJot(rec.session)) return '';
+  const body = store.subs(sid);
+  if (!body || !body.length) return '';
+  const { dir, name } = relocate(store, settings, sid);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, '字幕.md');
+  fs.writeFileSync(file, N.transcript(rec.session, body), 'utf8');
+  markOut(store, sid, dir, name);
+  return file;
+}
+// 以前做过的记录：导出文件夹还在、里面没有字幕.md 的补上（没导出过的不新建文件夹）
+function backfillSubs(store, settings) {
+  let written = 0, had = 0, noDir = 0;
+  for (const s of store.sessions()) {
+    if (N.isJot(s) || !(s.subs && s.subs.status === 'ok')) continue;
+    const o = lastOut(settings, s);
+    if (!o) { noDir++; continue; }
+    const file = path.join(o.dir, '字幕.md');
+    if (fs.existsSync(file)) { had++; continue; }
+    const body = store.subs(s.id);
+    if (!body || !body.length) continue;
+    fs.writeFileSync(file, N.transcript(s, body), 'utf8');
+    written++;
+  }
+  return { ok: true, written, had, noDir };
+}
+const noteFile = (settings, s) => { const o = lastOut(settings, s); return o ? path.join(o.dir, o.name + '-笔记.md') : ''; };
+const hasNote = (settings, s) => { const f = noteFile(settings, s); return !!f && fs.existsSync(f); };
+const keyPre = s => N.isYT(s) ? 'yt' : N.isVM(s) ? 'vm' : N.isWeb(s) ? 'pv' : 'bl';
+const keyName = (s, k) => `${keyPre(s)}_key_${N.fmt(k.t).replace(/:/g, '')}.jpg`;
+
 // 大纲.md：每章配一张转写时截下的画面（这一章开始后 1 分钟内最早的那张；没有就用开始前最近的一张）
 function writeOutlineMd(store, sid, s, outline, dir, name, today) {
   const keys = store.keys(sid), used = new Set();
@@ -168,13 +202,14 @@ function writeOutlineMd(store, sid, s, outline, dir, name, today) {
     }
     if (!k || best > 180) return '';
     used.add(k);
-    const file = `${N.isYT(s) ? "yt" : N.isVM(s) ? "vm" : N.isWeb(s) ? "pv" : "bl"}_key_${N.fmt(k.t).replace(/:/g, '')}.jpg`;
+    const file = keyName(s, k);
     fs.mkdirSync(path.join(dir, 'img'), { recursive: true });
     fs.copyFileSync(k.file, path.join(dir, 'img', file));
     return 'img/' + file;
   };
   const out = path.join(dir, name + '-大纲.md');
-  fs.writeFileSync(out, P.outlineMd(s, outline, N.link, today, pic), 'utf8');
+  const extra = { subs: fs.existsSync(path.join(dir, '字幕.md')), note: fs.existsSync(path.join(dir, name + '-笔记.md')) ? name + '-笔记' : '' };
+  fs.writeFileSync(out, P.outlineMd(s, outline, N.link, today, pic, extra), 'utf8');
   markOut(store, sid, dir, name);
   return out;
 }
@@ -210,6 +245,7 @@ async function runOutline({ store, sid, settings, fetchFn, setJob }) {
     store.putOutline(sid, outline);
     adoptNames(store, settings, sid, outline);
     const today = new Date().toLocaleDateString('sv-SE'), { dir, name } = relocate(store, settings, sid);
+    if (settings.saveSubs !== false) { try { writeTranscript(store, settings, sid); } catch (e) { /* 全文存不了不影响大纲 */ } }
     const outFile = writeOutlineMd(store, sid, s, outline, dir, name, today);
     setJob({ state: 'done', step: '', outFile, seconds: secs() });
     for (const g of Object.keys(s.groups || {})) { try { writeGroupIndex(store, settings, g); } catch (e) { /* 总目录写不了不影响这条 */ } }
@@ -230,25 +266,122 @@ function rewriteOutlineMd(store, settings, sid) {
   return writeOutlineMd(store, sid, s, outline, dir, name, new Date().toLocaleDateString('sv-SE'));
 }
 
-// 大纲排队：批量时一下来几十条，同时最多跑 2 个，其余排队（排队时也显示在 job 上）
-const OUTLINE_PAR = 2, outlineQ = [];
-let outlineActive = 0;
-function queueOutline(args) {
-  if (jobs.has(args.sid) || outlineQ.some(q => q.args.sid === args.sid)) return Promise.resolve({ ok: false, detail: '这条视频已经在处理或排队中' });
-  return new Promise(resolve => {
-    outlineQ.push({ args, resolve });
-    if (outlineActive >= OUTLINE_PAR) args.setJob({ state: 'running', engine: '生成大纲', step: `排队中（前面还有 ${outlineQ.length - 1 + outlineActive} 个）`, startedAt: Date.now(), detail: '', outFile: '', log: '' });
-    pumpOutline();
+// —— 知识笔记：全文 + 截图交给 AI，写一篇详细的笔记「…-笔记.md」（大纲只是目录，这个把步骤、参数、原理都写出来）——
+// 给笔记挑截图：转写时顺手存的画面可能有几百张，最多用 max 张 —— 每章开头留一张，其余按时间均匀挑；拷进导出文件夹的 img\
+function noteImages(store, sid, s, outline, dir, max) {
+  const keys = store.keys(sid);
+  if (!keys.length || max <= 0) return [];
+  let pick = keys;
+  if (keys.length > max) {
+    const chosen = new Set();
+    const near = (t, after) => {
+      let k = null, best = 1e9;
+      for (const x of keys) {
+        if (chosen.has(x)) continue;
+        const sc = x.t >= t ? x.t - t : (t - x.t) * (after ? 2 : 1);
+        if (sc < best) { best = sc; k = x; }
+      }
+      return k;
+    };
+    for (const c of (outline ? outline.chapters : [])) { if (chosen.size >= max) break; const k = near(c.t, true); if (k && Math.abs(k.t - c.t) < 180) chosen.add(k); }
+    const t0 = keys[0].t, t1 = keys[keys.length - 1].t, n = max - chosen.size;
+    for (let i = 0; i < n; i++) { const k = near(t0 + (t1 - t0) * (i + 0.5) / n, false); if (k) chosen.add(k); }
+    pick = keys.filter(k => chosen.has(k));
+  }
+  fs.mkdirSync(path.join(dir, 'img'), { recursive: true });
+  return pick.map(k => {
+    const file = keyName(s, k);
+    fs.copyFileSync(k.file, path.join(dir, 'img', file));
+    return { t: k.t, rel: 'img/' + file, abs: k.file };
   });
 }
-function pumpOutline() {
-  while (outlineActive < OUTLINE_PAR && outlineQ.length) {
-    const q = outlineQ.shift();
-    outlineActive++;
-    runOutline(q.args).catch(e => ({ ok: false, detail: String(e.message || e) })).then(r => { outlineActive--; q.resolve(r); pumpOutline(); });
+// shrink(buf)：发给 API 前把大图缩小（主程序用 Electron 的 nativeImage 做；没给就原样发）
+async function runNote({ store, sid, settings, fetchFn, setJob, shrink }) {
+  if (jobs.has(sid)) return { ok: false, detail: '这条视频正在处理中' };
+  const rec = store.load(sid);
+  if (!rec) return { ok: false, detail: '找不到这条记录' };
+  if (N.isJot(rec.session)) return { ok: false, detail: '随笔不写知识笔记（用「导出并整理成随笔」）' };
+  const body = store.subs(sid) || [];
+  if (body.length < 5) return { ok: false, detail: '文字太少：先取字幕或转写，再生成笔记' };
+  const engine = settings.engine;
+  if (engine === 'none') return { ok: false, detail: '设置里的整理引擎是「只导出」，生成笔记需要选 Claude Code、Codex 或 API' };
+  jobs.add(sid);
+  const who = { claude: 'Claude Code', codex: 'Codex', api: 'API · ' + (settings.api.model || '?') }[engine] || engine, label = '生成笔记 · ' + who;
+  const t0 = Date.now(), secs = () => Math.round((Date.now() - t0) / 1000);
+  setJob({ state: 'running', engine: label, step: '准备全文和截图…', startedAt: t0, detail: '', outFile: '', dir: '', log: '' });
+  try {
+    const s = rec.session, today = new Date().toLocaleDateString('sv-SE'), { dir, name } = relocate(store, settings, sid);
+    writeTranscript(store, settings, sid); // 笔记是按全文写的，全文一起留着
+    const outline = N.isScreen(s) ? null : store.outline(sid);
+    // 用户自己按键截的图都带上；剩下的名额给自动截的画面
+    const marks = [...rec.marks].sort((a, b) => a.t - b.t), mimgs = N.imageNames(s, marks);
+    if (marks.length) fs.mkdirSync(path.join(dir, 'img'), { recursive: true });
+    const mk = marks.map((m, i) => {
+      fs.copyFileSync(store.chosenFrame(sid, m), path.join(dir, 'img', mimgs[i]));
+      return { label: N.label(s, m), note: m.note || '', voice: !!m.voice, rel: 'img/' + mimgs[i], abs: store.chosenFrame(sid, m) };
+    });
+    const max = engine === 'api' ? (settings.api.sendImages ? +settings.api.maxImages || 0 : 0) : (+settings.noteImages || 30);
+    const pics = noteImages(store, sid, s, outline, dir, Math.max(0, max - mk.length));
+    const tpl = N.link(s, 987654321).replace('987654321', '{秒}');
+    const M = { name, head: s.topic || s.title, today, hasOutline: !!outline, linkTpl: tpl };
+    const text = P.noteMaterial(s, body, outline, pics, mk);
+    const outFile = path.join(dir, name + '-笔记.md');
+    setJob({ dir });
+    if (engine === 'claude' || engine === 'codex') {
+      setJob({ step: `${who} 读全文、看 ${mk.length + pics.length} 张截图…` });
+      const r = await core.organize({
+        engine, jobId: sid, dir, outFile, model: settings.cliModel[engine] || '', effort: settings.noteEffort || 'medium', minChars: 400,
+        prompt: P.noteCli(M, text), images: [...mk, ...pics].map(p => p.rel.replace(/\//g, '\\'))
+      }, line => setJob({ step: line }));
+      if (!r.ok) throw Object.assign(new Error(r.detail), { log: r.log });
+    } else {
+      const cfg = settings.api;
+      if (!cfg.key || !cfg.model) throw new Error('还没填 API Key 或模型名（设置里）');
+      const send = [...mk.map(p => ({ ...p, label: `用户记录点的截图：${p.rel}（${p.label}）` })), ...pics.map(p => ({ ...p, label: `截图：${p.rel}（画面时间 ${N.fmt(p.t)}）` }))].slice(0, max)
+        .map(p => { const buf = fs.readFileSync(p.abs); return { label: p.label, data: (shrink ? shrink(buf) : buf).toString('base64') }; });
+      setJob({ step: `发送给 ${who}（全文 + ${send.length} 张截图），等待返回（长视频可能要几分钟）…` });
+      const md = P.clean(await chat(fetchFn, cfg, P.noteSystem(M), text, send, 32000));
+      if (md.length < 400) throw new Error('模型返回的内容太短：' + md.slice(0, 120));
+      core.writeFile(outFile, md, true);
+    }
+    if (outline) { try { writeOutlineMd(store, sid, s, outline, dir, name, today); } catch (e) { /* 大纲里加一行指向笔记的链接，写不了不要紧 */ } }
+    setJob({ state: 'done', step: '', outFile, seconds: secs() });
+    return { ok: true, outFile };
+  } catch (e) {
+    setJob({ state: 'error', step: '', detail: String(e.message || e), log: e.log || '' });
+    return { ok: false, detail: String(e.message || e) };
+  } finally {
+    jobs.delete(sid);
   }
 }
-const outlineQueued = () => outlineQ.length + outlineActive;
+
+// 大纲和笔记排一个队：批量时一下来几十条，同时最多跑 2 个，其余排队（排队时也显示在 job 上）
+// 同一条视频的事一件一件做：笔记排在它的大纲后面（笔记名、分类、章节骨架都从大纲来）
+const AI_PAR = 2, aiQ = [], aiKind = new Map(); // aiKind：正在跑的 记录 id → 'outline' / 'note'
+let aiActive = 0;
+const AI_RUN = { outline: runOutline, note: runNote }, AI_NAME = { outline: '生成大纲', note: '生成笔记' };
+function enqueue(kind, args) {
+  const dup = aiQ.some(q => q.kind === kind && q.args.sid === args.sid) || aiKind.get(args.sid) === kind || (kind === 'outline' && jobs.has(args.sid));
+  if (dup) return Promise.resolve({ ok: false, detail: '这条视频已经在处理或排队中' });
+  return new Promise(resolve => {
+    aiQ.push({ kind, args, resolve });
+    if (aiActive >= AI_PAR && !jobs.has(args.sid)) args.setJob({ state: 'running', engine: AI_NAME[kind], step: `排队中（前面还有 ${aiQ.length - 1 + aiActive} 个）`, startedAt: Date.now(), detail: '', outFile: '', log: '' });
+    pumpAi();
+  });
+}
+function pumpAi() {
+  for (let i = 0; i < aiQ.length && aiActive < AI_PAR;) {
+    const q = aiQ[i];
+    if (jobs.has(q.args.sid)) { i++; continue; } // 这条视频的上一件事还没做完
+    aiQ.splice(i, 1);
+    aiActive++;
+    aiKind.set(q.args.sid, q.kind);
+    AI_RUN[q.kind](q.args).catch(e => ({ ok: false, detail: String(e.message || e) })).then(r => { aiActive--; aiKind.delete(q.args.sid); q.resolve(r); pumpAi(); });
+  }
+}
+const queueOutline = args => enqueue('outline', args);
+const queueNote = args => enqueue('note', args);
+const outlineQueued = () => aiQ.length + aiActive;
 
 // 播放列表总目录：同一组（session.groups 里有这个名字）的视频按列表顺序，每个视频一节：简介 + 章节 + 知识点，时间都能点
 function writeGroupIndex(store, settings, group) {
@@ -379,7 +512,8 @@ async function runJob({ store, sid, settings, organizeToo, fetchFn, setJob }) {
     return { ok: false, detail: String(e.message || e) };
   } finally {
     jobs.delete(sid);
+    setImmediate(pumpAi); // 排在这条后面的笔记 / 大纲可以开始了
   }
 }
 
-module.exports = { N, P, core, where, relocate, relocateGroup, setPlace, categories, exportFiles, chat, runJob, runOutline, queueOutline, outlineQueued, writeGroupIndex, rewriteOutlineMd };
+module.exports = { N, P, core, where, relocate, relocateGroup, setPlace, categories, exportFiles, chat, runJob, runOutline, runNote, queueOutline, queueNote, outlineQueued, writeGroupIndex, rewriteOutlineMd, writeTranscript, backfillSubs, hasNote };

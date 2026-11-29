@@ -98,6 +98,7 @@ function fillSettings() {
   $('#jotRoot').placeholder = cfg.exportRoot.replace(/\\+$/, '') + '\\随笔';
   $('#keyCapture').value = cfg.keys.capture; $('#keyNote').value = cfg.keys.note; $('#keyVoice').value = cfg.keys.voice; $('#keyRecord').value = cfg.keys.record;
   $('#crop').value = cfg.crop; $('#shot').value = cfg.shot || 'original'; $('#lang').value = cfg.voice.lang; $('#autoStop').checked = cfg.voice.autoStop;
+  $('#saveSubs').checked = cfg.saveSubs !== false; $('#noteImages').value = cfg.noteImages == null ? 30 : cfg.noteImages; $('#backfillOut').textContent = '';
   document.querySelectorAll('input[name=engine]').forEach(r => r.checked = r.value === cfg.engine);
   $('#mClaude').value = cfg.cliModel.claude || '';
   $('#mCodex').value = cfg.cliModel.codex || '';
@@ -120,6 +121,8 @@ function readSettings() {
     keys: { capture: $('#keyCapture').value.trim(), note: $('#keyNote').value.trim(), voice: $('#keyVoice').value.trim(), record: $('#keyRecord').value.trim() },
     crop: $('#crop').value,
     shot: $('#shot').value,
+    saveSubs: $('#saveSubs').checked,
+    noteImages: Math.max(0, Math.min(80, Math.round(+$('#noteImages').value || 0))),
     voice: { lang: $('#lang').value, autoStop: $('#autoStop').checked },
     engine: (document.querySelector('input[name=engine]:checked') || {}).value || 'claude',
     cliModel: { claude: $('#mClaude').value.trim(), codex: $('#mCodex').value.trim() },
@@ -155,6 +158,74 @@ $('#preset').onchange = () => {
   $('#modelHint').textContent = p.hint || '';
 };
 $('#saveSettings').onclick = async () => { if (await saveSettings()) $('#settings').close(); };
+$('#backfillSubs').onclick = async () => {
+  $('#backfillOut').textContent = '正在补…';
+  const r = await bg({ type: 'subs-backfill' });
+  $('#backfillOut').textContent = r.ok ? `补了 ${r.written} 个；本来就有 ${r.had} 个；${r.noDir} 个还没导出过（没有文件夹），没动` : (r.detail || '没补成');
+};
+
+// —— 批量整理：贴网址 → 主程序认出视频 → 浏览器插件的批量标签页挨个处理；这里每 2 秒看一次进度 ——
+let batchTimer = 0, batchSeen = null;
+const B_ICON = { ok: '✓', had: '✓', fail: '✗', nocaps: '—' };
+function renderBatch(r) {
+  const ext = $('#bExt'), n = stat ? stat.exts.length : 0;
+  ext.className = 'chip ' + (n ? 'ok' : 'bad');
+  ext.textContent = n ? '插件已连接' : '插件没连上：先打开装了插件的浏览器';
+  const b = r && r.ok ? r.batch : null;
+  batchSeen = b;
+  $('#openBatch').classList.toggle('on', !!(b && b.running));
+  $('#openBatch').textContent = b && b.running ? `▤ 批量 ${b.items.filter(x => x.st).length}/${b.items.length}` : '▤ 批量整理';
+  $('#bStop').style.display = b && b.running ? '' : 'none';
+  $('#bGo').textContent = b && b.running ? '加进队列' : '开始';
+  if (r && !r.ok && n) $('#bHint').textContent = r.detail || '';
+  $('#bRun').style.display = b ? '' : 'none';
+  if (!(b && b.running) && !$('#batch').open) clearInterval(batchTimer); // 没有在跑的批量、窗口也关着：不用再看了
+  if (!b) return;
+  const done = b.items.filter(x => x.st).length, bad = b.items.filter(x => x.st === 'fail').length, cur = b.running ? b.items.find(x => !x.st) : null;
+  $('#bHead').textContent = `${b.running ? '进行中' : '上一批'} · ${done}/${b.items.length}${bad ? ` · 失败 ${bad}` : ''}${r.queued ? ` · AI 排队 ${r.queued}` : ''}`;
+  const list = $('#bList'), top = list.scrollTop;
+  list.innerHTML = b.items.map(x => {
+    const cls = x === cur ? 'cur' : x.st === 'fail' ? 'fail' : x.st ? 'ok' : '';
+    const tag = x.job ? `<i>${esc(x.job)}</i>` : x.st && x.st !== 'fail' ? `<b>${[x.outline ? '大纲' : '', x.note ? '笔记' : ''].filter(Boolean).join(' + ') || '有全文'}</b>` : '';
+    return `<div class="bi ${cls}"><span class="ic">${x === cur ? '▶' : B_ICON[x.st] || '○'}</span>
+      <span class="tt" data-key="${esc(x.key)}" data-url="${esc(x.url)}" title="${esc(x.url)}">${esc(x.title || x.url)}${x.expand ? '<small>（先展开列表）</small>' : x.group ? `<small>${esc(x.group)}</small>` : ''}</span>
+      <span class="tg">${tag}</span>${x.detail && x.st === 'fail' ? `<span class="why">${esc(x.detail)}</span>` : x.err ? `<span class="why">${esc(x.err)}（在笔记本里打开这条，重新点一次）</span>` : ''}</div>`;
+  }).join('');
+  list.scrollTop = top;
+  // 点一条：做过的在笔记本里打开，没做的打开网页
+  list.querySelectorAll('.tt').forEach(el => el.onclick = async () => {
+    await loadSessions();
+    if (sessions.some(s => s.id === el.dataset.key)) { $('#batch').close(); open(el.dataset.key); } else bg({ type: 'open-url', url: el.dataset.url });
+  });
+}
+async function pollBatch() { renderBatch(await bg({ type: 'batch-status' })); }
+$('#openBatch').onclick = async () => {
+  await loadStatus();
+  $('#bHint').textContent = ''; $('#bNotes').innerHTML = '';
+  try { const o = JSON.parse(localStorage.getItem('bn-batch-opts') || '{}'); if (o.shots != null) $('#bShots').checked = o.shots; if (o.note != null) $('#bNote').checked = o.note; } catch (e) {}
+  $('#batch').showModal();
+  pollBatch();
+  clearInterval(batchTimer);
+  batchTimer = setInterval(pollBatch, 2000);
+};
+$('#batch').addEventListener('close', () => { clearInterval(batchTimer); batchTimer = setInterval(pollBatch, 15000); }); // 关了窗口也慢慢看着，顶栏按钮上有进度
+$('#bGroup').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#bGo').click(); } };
+$('#bGo').onclick = async () => {
+  const text = $('#bUrls').value;
+  if (!text.trim()) { $('#bHint').textContent = '先贴视频网址，一行一个'; return; }
+  const opts = { shots: $('#bShots').checked, note: $('#bNote').checked };
+  try { localStorage.setItem('bn-batch-opts', JSON.stringify(opts)); } catch (e) {}
+  $('#bGo').disabled = true;
+  $('#bHint').textContent = '正在认网址（要扫描网页的会慢一点）…';
+  const r = await bg({ type: 'batch-start', text, group: $('#bGroup').value, ...opts });
+  $('#bGo').disabled = false;
+  $('#bNotes').innerHTML = (r.notes || []).map(n => `<div class="${n.ok ? 'ok' : ''}"><code>${esc(n.line.length > 70 ? n.line.slice(0, 70) + '…' : n.line)}</code>　${esc(n.detail)}</div>`).join('');
+  if (!r.ok) { $('#bHint').textContent = r.detail || '开始不了'; return; }
+  $('#bHint').textContent = r.appended ? `加进了正在跑的队列：${r.added} 个${r.added < r.count ? `（${r.count - r.added} 个已经在队列里）` : ''}` : `开始了：${r.count} 项。浏览器里新开的那个标签页别关；碰到没字幕的视频，要在那个页面上点一下才能转写`;
+  $('#bUrls').value = '';
+  pollBatch();
+};
+$('#bStop').onclick = async () => { await bg({ type: 'batch-stop' }); $('#bHint').textContent = '已停止。做完的都留着；再贴同样的网址会跳过已经有的、接着做剩下的'; pollBatch(); };
 $('#testApi').onclick = async () => {
   if (!await saveSettings(true)) return;
   $('#testOut').textContent = '测试中…';
@@ -275,6 +346,7 @@ async function renderDetail() {
       <div class="acts">
         ${isScreen(s) || jot || s.kind === 'web' ? '' : '<button id="refetch" class="ghost">重新取字幕</button>'}
         ${(s.kind === 'web' || (!isScreen(s) && !jot)) && cfg.engine !== 'none' && body && body.length ? '<button id="outline" class="ghost" title="按转写的文字生成带时间的目录，写成「…-大纲.md」；网页上的大纲面板也会显示">生成大纲</button>' : ''}
+        ${!jot && cfg.engine !== 'none' && body && body.length ? '<button id="note" class="ghost" title="按全文（字幕 / 转写）和截图写一篇详细的知识笔记「…-笔记.md」：知识结构、原理、步骤、参数都写出来。还没有大纲的会先出大纲">生成笔记</button>' : ''}
         <button id="delSess" class="ghost danger">删除</button>
         <button id="exportOnly" class="ghost">仅导出</button>
         ${cfg.engine !== 'none' ? `<button id="organize" class="primary">${jot ? '导出并整理成随笔' : '导出并整理'} · ${esc(ENGINE_NAME[cfg.engine])}</button>` : ''}
@@ -312,6 +384,7 @@ async function renderDetail() {
   $('#exportOnly').onclick = run('export');
   if ($('#organize')) $('#organize').onclick = run('organize');
   if ($('#outline')) $('#outline').onclick = run('outline');
+  if ($('#note')) $('#note').onclick = run('note');
   renderJob();
   const box = $('#marks');
   marks.forEach((m, i) => box.appendChild(markCard(s, m, i)));

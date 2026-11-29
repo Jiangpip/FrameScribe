@@ -93,12 +93,16 @@ ${fill(STRUCTURE, raw, today)}`;
   const CJK_END = /[⺀-鿿＀-￯]$/, CJK_START = /^[⺀-鿿＀-￯]/;
   const glue = parts => parts.reduce((a, b) => !a ? b : CJK_END.test(a) && CJK_START.test(b) ? a + (/[。！？，；、：]$/.test(a) ? '' : '，') + b : a + ' ' + b, '');
 
+  // 「# 视频信息」那一段：整理和知识笔记共用
+  function infoBlock(s) {
+    if (s.kind === 'screen') return `# 视频信息\n屏幕记录（没有视频链接，时间是电脑时钟）\n窗口标题：${s.title}${s.app ? '\n程序：' + s.app : ''}`;
+    if (s.kind === 'web' && (s.site === 'youtube' || s.site === 'vimeo')) return `# 视频信息\n标题：${s.title}${s.part ? '（发布：' + s.part + '）' : ''}\n平台：${s.site === 'vimeo' ? 'Vimeo' : 'YouTube'}${s.owner ? '\n频道：' + s.owner : ''}\n时长：${fmt(s.duration || 0)}\n链接：${s.url}`;
+    if (s.kind === 'web') return `# 视频信息\n标题：${s.title}${s.part ? '（开播：' + s.part + '）' : ''}\n平台：直播回放\n时长：${fmt(s.duration || 0)}\n链接：${s.url}`;
+    return `# 视频信息\n标题：${s.title}${s.part ? '（分P：' + s.part + '）' : ''}\nUP主：${s.owner}\n时长：${fmt(s.duration || 0)}\n链接：${s.url}`;
+  }
+
   function material(s, marks, body, imgs, link) {
-    const L = [], screen = s.kind === 'screen';
-    if (screen) L.push(`# 视频信息\n屏幕记录（没有视频链接，时间是电脑时钟）\n窗口标题：${s.title}${s.app ? '\n程序：' + s.app : ''}`);
-    else if (s.kind === 'web' && (s.site === 'youtube' || s.site === 'vimeo')) L.push(`# 视频信息\n标题：${s.title}${s.part ? '（发布：' + s.part + '）' : ''}\n平台：${s.site === 'vimeo' ? 'Vimeo' : 'YouTube'}${s.owner ? '\n频道：' + s.owner : ''}\n时长：${fmt(s.duration || 0)}\n链接：${s.url}`);
-    else if (s.kind === 'web') L.push(`# 视频信息\n标题：${s.title}${s.part ? '（开播：' + s.part + '）' : ''}\n平台：直播回放\n时长：${fmt(s.duration || 0)}\n链接：${s.url}`);
-    else L.push(`# 视频信息\n标题：${s.title}${s.part ? '（分P：' + s.part + '）' : ''}\nUP主：${s.owner}\n时长：${fmt(s.duration || 0)}\n链接：${s.url}`);
+    const L = [infoBlock(s)], screen = s.kind === 'screen';
     L.push('\n# 记录点（用户按键的时刻）');
     marks.forEach((m, i) => {
       const when = screen ? clock(m.wall) : `[${fmt(m.t)}](${link(s, m.t)})`;
@@ -180,8 +184,85 @@ ${transcriptLines(body)}`;
     const str = v => String(v || '').replace(/\s+/g, ' ').trim();
     return { topic: str(j.topic).slice(0, 24), course: str(j.course).slice(0, 32), cat: str(j.cat).slice(0, 12), summary: String(j.summary || '').trim(), chapters };
   }
+  // —— 知识笔记：全文（字幕 / 转写）+ 截图 → 一篇详细的笔记。比大纲细：原理、步骤、参数、例子都写出来 ——
+  const NOTE = `知识笔记的结构：
+1. 开头 frontmatter（YAML）：来源（视频链接；屏幕记录写窗口标题）、作者（频道 / UP主，没有就不写）、时长、{OUTLINE}整理于: {TODAY}、tags: [视频笔记, 知识笔记]
+2. 一级标题用「{HEAD}」；下面一段引用（>）：这个视频要解决什么问题、最后得到什么结论或成品，3–5 句
+3. ## 知识结构：用缩进列表列出这个视频的知识树（主题 → 概念 / 环节 → 关键点），8–20 行，只写名词和短语，让人一眼看清全貌
+4. 正文按知识主题分节（## 1. 主题名），不要按时间记流水账，同一个主题分散在几处讲的合到一节；每节标题下面第一行写这一节对应的时间段。节内按内容需要写：
+   - 概念和原理：是什么、为什么这样做（讲者给的理由），关键概念加粗
+   - 操作步骤：用编号列表，写清菜单路径、节点 / 工具名、参数名和数值、快捷键
+   - 讲者举的例子、做的对比、提醒的坑
+   - 重要的句子后面附上时间，方便回看
+5. 截图放在讲到它的位置：![](img/文件名.jpg)，图下一行用斜体写这张图里要看什么（节点怎么连、面板上哪个参数、效果前后差在哪）；和上一张差不多的、和内容无关的（片头、讲者镜头）不用放，不要为了用图而用图
+6. 用户自己记的笔记（材料里「用户记录点」）保留原话，放在相关小节的 callout 里；标了“口述转写”的只改明显的识别错字和标点：
+   > [!note] 我的笔记
+   > 原话
+   用户记录点的截图是用户认为重要的画面，都要用上
+7. ## 速查：把视频里出现的节点 / 参数 / 快捷键 / 公式 / 术语整理成一张 Markdown 表（名称、作用或取值、出现时间）；没有这类内容就不写这一节
+8. 最后一节 ## 待查：可能识别错的专有名词、讲者没讲清楚的地方；没有就不写这一节
+
+规则：
+- 这是详细笔记，不是大纲：全文里讲到的具体步骤、参数、数字、例子都要写进去，读的人不看视频也能照着做、能讲清原理；闲聊、重复、等待加载的话不写
+- 只写视频里讲了的内容；自己补充的背景知识要标“（补充）”
+- {TIME}
+- 图里的公式写成 LaTeX（$...$ 或 $$...$$），代码写成代码块，表格转成 Markdown 表
+- 本机转写和自动字幕有同音错字、断句不准：对照截图和上下文改正；人名、软件名、术语拿不准的保留原文并放进“待查”
+- 全文是外语时，笔记照样用中文写，软件界面上的英文名词保持英文
+- 截图清单里写了每张图的画面时间，用它判断这张图对应哪段内容
+- 不写煽情的收尾，结尾只写事实或判断
+- 全文用中文`;
+  // M = { name 笔记文件名（不带 -笔记）, head 一级标题, today, hasOutline, linkTpl 时间链接模板（里面的 {秒} 换成整数秒；屏幕记录为空） }
+  function noteRules(M) {
+    // 用函数替换：标题里可能有 $ 之类的字符
+    return NOTE.replace('{OUTLINE}', () => M.hasOutline ? `大纲: "[[${M.name}-大纲]]"、` : '').replace('{TODAY}', () => M.today).replace('{HEAD}', () => M.head)
+      .replace('{TIME}', () => M.linkTpl
+        ? `时间都写成能点的链接：[mm:ss](${M.linkTpl})，把网址里的 {秒} 换成那一刻的整数秒（例：02:05 是 125）`
+        : '时间只写 mm:ss（屏幕记录没有视频链接），是开始听课后过了多久');
+  }
+  // 给 Claude Code / Codex：全文和清单在提示词里，截图在当前文件夹的 img/ 里自己看
+  function noteCli(M, text) {
+    return `你在帮用户把一个视频的全文（字幕或语音转写）和截图写成一篇详细的知识笔记。全文、大纲和截图清单都在下面；截图文件在当前文件夹的 img/ 里，请按清单逐张查看（里面常有节点图、参数面板、代码，文字里没有）。
+重要：不要修改或新建任何文件；把笔记的完整 Markdown 原文作为你最后的回复直接输出（不要用代码块包起来，不要加任何前言或说明），程序会把它保存为「${M.name}-笔记.md」。
+
+${noteRules(M)}
+
+${text}`;
+  }
+  // 给 API：规则放系统提示，材料和截图放消息里
+  function noteSystem(M) {
+    return `你是学习笔记整理助手。用户给你一个视频的全文（字幕或语音转写）、已有的大纲和若干截图，请写成一篇详细、准确、好复习的 Markdown 知识笔记。
+直接输出 Markdown 原文（不要用代码块包裹，不要前言）。
+
+${noteRules(M)}`;
+  }
+  // pics: [{ t, rel }] 自动截的画面；marks: [{ label, note, voice, rel }] 用户按键记的
+  function noteMaterial(s, body, o, pics, marks) {
+    const L = [infoBlock(s)];
+    if (s.topic) L.push(`笔记名（知识点）：${s.topic}`);
+    L.push(`全文来源：${!s.subs || !s.subs.lan || s.subs.lan === 'asr' ? '本机语音转写（有同音错字和口头语）' : '视频字幕（' + (s.subs.lanDoc || s.subs.lan) + '）'}`);
+    if (o && o.chapters && o.chapters.length) {
+      L.push('\n# 已有的大纲（章节划分供参考；笔记要按知识主题重新组织，写得比它细）');
+      if (o.summary) L.push(o.summary.replace(/\n+/g, ' '));
+      for (const c of o.chapters) {
+        L.push(`- [${fmt(c.t)}] ${c.title}`);
+        for (const p of c.points) L.push(`  - [${fmt(p.t)}] ${p.text}`);
+      }
+    }
+    L.push('\n# 截图清单（按时间先后；文件都在 img/ 里）');
+    if (pics.length) pics.forEach((p, i) => L.push(`${i + 1}. ${p.rel} —— 画面时间 ${fmt(p.t)}`));
+    else L.push('（没有自动截图）');
+    if (marks.length) {
+      L.push('\n# 用户记录点（用户看视频时自己按键截的图、写的话）');
+      marks.forEach((m, i) => L.push(`${i + 1}. ${m.label} 截图：${m.rel}${m.note ? (m.voice ? '　用户笔记（口述转写）：' : '　用户笔记：') + m.note : ''}`));
+    }
+    L.push('\n# 全文（每行开头是视频时间）', transcriptLines(body));
+    return L.join('\n');
+  }
+
   // 大纲.md：章节和知识点的时间都能点；pic(章节, 序号) 返回这一章配的截图相对路径（没有就空）
-  function outlineMd(s, o, link, today, pic) {
+  // extra = { subs: 文件夹里有字幕.md, note: 知识笔记的文件名（不带 .md，没有就空） }
+  function outlineMd(s, o, link, today, pic, extra) {
     const when = t => { const u = link(s, t); return u ? `[${fmt(t)}](${u})` : fmt(t); };
     const L = ['---', `来源: ${s.url || ''}`, `时长: "${fmt(s.duration || 0)}"`, `生成于: ${today}`, ...(s.topic ? [`aliases: [${JSON.stringify(s.title)}]`] : []), 'tags: [视频笔记, 大纲]', '---',
       s.topic ? `# ${s.topic}` : `# 大纲 · ${s.title}${s.part ? ' · ' + s.part : ''}`, ''];
@@ -189,6 +270,8 @@ ${transcriptLines(body)}`;
     if (o.summary) L.push('> ' + o.summary.replace(/\n+/g, ' '), '');
     const fromSubs = s.subs && s.subs.lan && s.subs.lan !== 'asr';
     L.push(`> 由${fromSubs ? '视频字幕（' + (s.subs.lanDoc || s.subs.lan) + '）' : '本机转写的文字'}自动生成；时间可点（${s.kind !== 'web' || s.site === 'youtube' || s.site === 'vimeo' ? '直接跳到那一秒' : '装了 FrameScribe 插件，打开链接会自动跳到那一秒'}）；术语可能有识别错误。`, '');
+    const more = [extra && extra.note ? `详细笔记：[[${extra.note}]]` : '', extra && extra.subs ? '全文：[字幕.md](字幕.md)' : ''].filter(Boolean);
+    if (more.length) L.push('> ' + more.join(' · '), '');
     L.push('## 目录', '');
     o.chapters.forEach((c, i) => L.push(`${i + 1}. ${fmt(c.t)} ${c.title}`));
     L.push('');
@@ -203,5 +286,5 @@ ${transcriptLines(body)}`;
     return L.join('\n');
   }
 
-  globalThis.BN_prompt = { cli, system, material, clean, transcriptLines, outlinePrompt, parseOutline, outlineMd };
+  globalThis.BN_prompt = { cli, system, material, clean, transcriptLines, outlinePrompt, parseOutline, outlineMd, noteCli, noteSystem, noteMaterial };
 })();
